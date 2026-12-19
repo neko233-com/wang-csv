@@ -60,3 +60,31 @@ fn parses_object_rows() {
     AssertEq(objects.Get(0).Get("name"), "Neko");
     AssertEq(objects.Get(1).Get("name"), "");
 }
+
+@Test
+fn parses_and_writes_tsv_with_quoted_tabs() {
+    let rows = csv.ParseWith("a\tb\n1\tx y\n", "\t");
+    Assert(rows.Ok && rows.Rows.Len() == 2);
+    AssertEq(rows.Rows.Get(1).Get(1), "x y");
+    let out = csv.StringifyWith(rows.Rows, "\t");
+    AssertEq(out, "a\tb\r\n1\tx y");
+    let quoted = csv.ParseWith("a\tb\n1\t\"x\ty\"", "\t");
+    AssertEq(quoted.Rows.Get(1).Get(1), "x\ty");
+    AssertEq(csv.ParseWith("a", "").Error, "empty_delimiter");
+}
+
+@Test
+fn detects_delimiter_and_projects_columns() {
+    let text = "name\tage\nneko\t3\nakari\t2\n";
+    AssertEq(csv.DetectDelimiter(text), "\t");
+    let rows = csv.ParseAuto(text);
+    Assert(rows.Ok && rows.Rows.Len() == 3);
+    let objs = csv.ParseObjectsWith(text, "\t");
+    let cols: List<string> = List.New();
+    cols.Push("age");
+    cols.Push("missing");
+    let selected = csv.SelectColumns(objs, cols);
+    AssertEq(selected.Len(), 2);
+    AssertEq(selected.Get(0).Get(0), "3");
+    AssertEq(selected.Get(1).Get(1), "");
+}
