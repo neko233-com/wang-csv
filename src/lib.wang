@@ -1,4 +1,6 @@
 // wang-csv — RFC 4180 CSV/TSV parse/stringify with quoted fields, CRLF and BOM handling.
+import csvstream;
+
 
 fn LF() -> string { return Crypto.HexDecodeBytes("0a").AsString(); }
 fn CR() -> string { return Crypto.HexDecodeBytes("0d").AsString(); }
@@ -168,4 +170,95 @@ pub fn SelectColumns(objects: List<Map<string, string>>, columns: List<string>) 
         i += 1;
     }
     return out;
+}
+
+// Strict bounded mapping reuses the standard library's canonical CSV parser.
+// Unlike convenience ParseObjects, rejects missing/extra cells and duplicates.
+pub class StrictObjectTable {
+    Ok: bool;
+    Headers: List<string>;
+    Rows: List<Map<string, string>>;
+    Error: string;
+    Record: int64;
+    Column: int64;
+}
+
+fn StrictFailure(error: string, record: int64, column: int64) -> StrictObjectTable {
+    return new StrictObjectTable { Ok: false, Headers: List.New(), Rows: List.New(), Error: error, Record: record, Column: column };
+}
+
+pub fn ParseObjectsStrict(text: string, delimiter: string, maximumInputBytes: int32, maximumColumns: int32, maximumRecordCharacters: int32, maximumRecords: int32) -> StrictObjectTable {
+    if (maximumInputBytes < 1 || maximumInputBytes > 1048576 || maximumColumns < 1 || maximumColumns > 256 || maximumRecordCharacters < 1 || maximumRecordCharacters > 1048576 || maximumRecords < 1 || maximumRecords > 8192) { return StrictFailure("invalid_limits", 0, 0); }
+    if (delimiter.Len() != 1 || delimiter == "\"" || delimiter == "\r" || delimiter == "\n" || delimiter == "\u{feff}") { return StrictFailure("invalid_delimiter", 0, 0); }
+    if (text.AsBytes().Len() > maximumInputBytes) { return StrictFailure("input_too_large", 0, 0); }
+    var parsed = csvstream.parse(text, delimiter, maximumColumns, maximumRecordCharacters, maximumRecords);
+    if (!parsed.ok) { return StrictFailure(parsed.code, parsed.record, parsed.column); }
+    if (parsed.rows.Len() == 0) { return StrictFailure("missing_header", 1, 0); }
+    var headers: List<string> = List.New();
+    var seen: Map<string, bool> = Map.New();
+    var inputHeaders = parsed.rows.Get(0).fields;
+    var index: int32 = 0;
+    while (index < inputHeaders.Len()) {
+        var header = inputHeaders.Get(index);
+        if (header == "") { return StrictFailure("empty_header", 1, index + 1); }
+        if (seen.Has(header)) { return StrictFailure("duplicate_header", 1, index + 1); }
+        seen.Set(header, true);
+        headers.Push(header);
+        index += 1;
+    }
+    var rows: List<Map<string, string>> = List.New();
+    var rowIndex: int32 = 1;
+    while (rowIndex < parsed.rows.Len()) {
+        var fields = parsed.rows.Get(rowIndex).fields;
+        if (fields.Len() != headers.Len()) { return StrictFailure("row_width_mismatch", rowIndex + 1, 0); }
+        var row: Map<string, string> = Map.New();
+        index = 0;
+        while (index < headers.Len()) {
+            row.Set(headers.Get(index), fields.Get(index));
+            index += 1;
+        }
+        rows.Push(row);
+        rowIndex += 1;
+    }
+    return new StrictObjectTable { Ok: true, Headers: headers, Rows: rows, Error: "", Record: 0, Column: 0 };
+}
+
+fn ProjectionFailure(error: string) -> Table {
+    return new Table { Ok: false, Rows: List.New(), Error: error };
+}
+
+pub fn ProjectStrict(table: StrictObjectTable, columns: List<string>) -> Table {
+    if (!table.Ok) { return ProjectionFailure(table.Error); }
+    if (columns.Len() == 0 || columns.Len() > 256 || table.Rows.Len() > 8191) { return ProjectionFailure("invalid_projection_size"); }
+    var known: Map<string, bool> = Map.New();
+    var index: int32 = 0;
+    while (index < table.Headers.Len()) {
+        known.Set(table.Headers.Get(index), true);
+        index += 1;
+    }
+    var selected: Map<string, bool> = Map.New();
+    index = 0;
+    while (index < columns.Len()) {
+        var name = columns.Get(index);
+        if (!known.Has(name)) { return ProjectionFailure("unknown_projection_column"); }
+        if (selected.Has(name)) { return ProjectionFailure("duplicate_projection_column"); }
+        selected.Set(name, true);
+        index += 1;
+    }
+    var rows: List<List<string>> = List.New();
+    var rowIndex: int32 = 0;
+    while (rowIndex < table.Rows.Len()) {
+        var row: List<string> = List.New();
+        var object = table.Rows.Get(rowIndex);
+        index = 0;
+        while (index < columns.Len()) {
+            var name = columns.Get(index);
+            if (!object.Has(name)) { return ProjectionFailure("missing_projection_value"); }
+            row.Push(object.Get(name));
+            index += 1;
+        }
+        rows.Push(row);
+        rowIndex += 1;
+    }
+    return new Table { Ok: true, Rows: rows, Error: "" };
 }
