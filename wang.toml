@@ -1,7 +1,7 @@
 [package]
 name = "wang-csv"
-version = "0.1.0"
-entry = "src/lib.wang"
+version = "0.2.0"
+entry = "src/Csv.wang"
 description = "RFC 4180 CSV parse/stringify, quoted fields, CRLF and BOM handling, object rows for Wang"
 authors = ["Neko"]
 

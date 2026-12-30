@@ -1,8 +1,8 @@
-import "../src/lib.wang" as csv;
+import "../src/Csv.wang" as Csv;
 
 @Test
 fn parses_plain_rows() {
-    const t = csv.Parse("id,name,hp" + csv.LF() + "1,Neko,100");
+    const t = Csv.Parse("id,name,hp" + "\n" + "1,Neko,100");
     Assert(t.Ok);
     AssertEq(t.Rows.Len(), 2);
     AssertEq(t.Rows.Get(0).Get(1), "name");
@@ -11,7 +11,7 @@ fn parses_plain_rows() {
 
 @Test
 fn parses_quoted_commas_quotes_and_newlines() {
-    const t = csv.Parse("a,\"b,c\",\"say \"\"hi\"\"\"");
+    const t = Csv.Parse("a,\"b,c\",\"say \"\"hi\"\"\"");
     Assert(t.Ok);
     AssertEq(t.Rows.Len(), 1);
     AssertEq(t.Rows.Get(0).Get(1), "b,c");
@@ -21,7 +21,7 @@ fn parses_quoted_commas_quotes_and_newlines() {
 @Test
 fn handles_crlf_and_bom() {
     const bom: string = Crypto.HexDecodeBytes("efbbbf").AsString();
-    const t = csv.Parse(bom + "x,y" + csv.CR() + csv.LF() + "1,2" + csv.CR() + csv.LF());
+    const t = Csv.Parse(bom + "x,y" + "\r" + "\n" + "1,2" + "\r" + "\n");
     Assert(t.Ok);
     AssertEq(t.Rows.Len(), 2);
     AssertEq(t.Rows.Get(0).Get(0), "x");
@@ -38,8 +38,8 @@ fn stringify_quotes_when_needed() {
     const r3: List<string> = List.New();
     r3.Push("2"); r3.Push("say \"yo\"");
     rows.Push(r1); rows.Push(r2); rows.Push(r3);
-    const text: string = csv.Stringify(rows);
-    const back = csv.Parse(text);
+    const text: string = Csv.Stringify(rows);
+    const back = Csv.Parse(text);
     Assert(back.Ok);
     AssertEq(back.Rows.Len(), 3);
     AssertEq(back.Rows.Get(1).Get(1), "a,b");
@@ -48,14 +48,14 @@ fn stringify_quotes_when_needed() {
 
 @Test
 fn rejects_unterminated_quote() {
-    const t = csv.Parse("a,\"oops");
+    const t = Csv.Parse("a,\"oops");
     Assert(!t.Ok);
     AssertEq(t.Error, "unterminated_quote");
 }
 
 @Test
 fn parses_object_rows() {
-    const objects = csv.ParseObjects("id,name" + csv.LF() + "1,Neko" + csv.LF() + "2," + csv.LF());
+    const objects = Csv.ParseObjects("id,name" + "\n" + "1,Neko" + "\n" + "2," + "\n");
     AssertEq(objects.Len(), 2);
     AssertEq(objects.Get(0).Get("name"), "Neko");
     AssertEq(objects.Get(1).Get("name"), "");
@@ -63,27 +63,27 @@ fn parses_object_rows() {
 
 @Test
 fn parses_and_writes_tsv_with_quoted_tabs() {
-    const rows = csv.ParseWith("a\tb\n1\tx y\n", "\t");
+    const rows = Csv.ParseWith("a\tb\n1\tx y\n", "\t");
     Assert(rows.Ok && rows.Rows.Len() == 2);
     AssertEq(rows.Rows.Get(1).Get(1), "x y");
-    const out = csv.StringifyWith(rows.Rows, "\t");
+    const out = Csv.StringifyWith(rows.Rows, "\t");
     AssertEq(out, "a\tb\r\n1\tx y");
-    const quoted = csv.ParseWith("a\tb\n1\t\"x\ty\"", "\t");
+    const quoted = Csv.ParseWith("a\tb\n1\t\"x\ty\"", "\t");
     AssertEq(quoted.Rows.Get(1).Get(1), "x\ty");
-    AssertEq(csv.ParseWith("a", "").Error, "empty_delimiter");
+    AssertEq(Csv.ParseWith("a", "").Error, "empty_delimiter");
 }
 
 @Test
 fn detects_delimiter_and_projects_columns() {
     const text = "name\tage\nneko\t3\nakari\t2\n";
-    AssertEq(csv.DetectDelimiter(text), "\t");
-    const rows = csv.ParseAuto(text);
+    AssertEq(Csv.DetectDelimiter(text), "\t");
+    const rows = Csv.ParseAuto(text);
     Assert(rows.Ok && rows.Rows.Len() == 3);
-    const objs = csv.ParseObjectsWith(text, "\t");
+    const objs = Csv.ParseObjectsWith(text, "\t");
     const cols: List<string> = List.New();
     cols.Push("age");
     cols.Push("missing");
-    const selected = csv.SelectColumns(objs, cols);
+    const selected = Csv.SelectColumns(objs, cols);
     AssertEq(selected.Len(), 2);
     AssertEq(selected.Get(0).Get(0), "3");
     AssertEq(selected.Get(1).Get(1), "");
@@ -91,7 +91,7 @@ fn detects_delimiter_and_projects_columns() {
 
 @Test
 fn StrictObjectRowsValidateHeadersAndWidths() {
-    var parsed = csv.ParseObjectsStrict("id,event,detail\n0007,hit,\"a,b\"\n0008,win,茶\n", ",", 256, 3, 64, 10);
+    var parsed = Csv.ParseObjectsStrict("id,event,detail\n0007,hit,\"a,b\"\n0008,win,茶\n", ",", 256, 3, 64, 10);
     Assert(parsed.Ok);
     AssertEq(parsed.Headers.Get(0), "id");
     AssertEq(parsed.Rows.Len(), 2);
@@ -99,33 +99,65 @@ fn StrictObjectRowsValidateHeadersAndWidths() {
     AssertEq(parsed.Rows.Get(1).Get("detail"), "茶");
     var columns: List<string> = List.New();
     columns.Push("detail"); columns.Push("id");
-    var projection = csv.ProjectStrict(parsed, columns);
+    var projection = Csv.ProjectStrict(parsed, columns);
     Assert(projection.Ok);
     AssertEq(projection.Rows.Get(0).Get(0), "a,b");
     AssertEq(projection.Rows.Get(0).Get(1), "0007");
     columns.Push("missing");
-    Assert(!csv.ProjectStrict(parsed, columns).Ok);
-    var bad = csv.ParseObjectsStrict("id,id\n1,2\n", ",", 256, 3, 64, 10);
+    Assert(!Csv.ProjectStrict(parsed, columns).Ok);
+    var bad = Csv.ParseObjectsStrict("id,id\n1,2\n", ",", 256, 3, 64, 10);
     Assert(!bad.Ok);
     AssertEq(bad.Error, "duplicate_header");
     AssertEq(bad.Record, 1);
-    var ragged = csv.ParseObjectsStrict("id,event\n1,hit\n2\n", ",", 256, 3, 64, 10);
+    var ragged = Csv.ParseObjectsStrict("id,event\n1,hit\n2\n", ",", 256, 3, 64, 10);
     Assert(!ragged.Ok);
     AssertEq(ragged.Rows.Len(), 0);
     AssertEq(ragged.Record, 3);
-    Assert(!csv.ParseObjectsStrict("id,\n1,hit\n", ",", 256, 3, 64, 10).Ok);
+    Assert(!Csv.ParseObjectsStrict("id,\n1,hit\n", ",", 256, 3, 64, 10).Ok);
 }
 
 @Test
 fn StrictObjectLimitsAndCanonicalQuoting() {
-    Assert(!csv.ParseObjectsStrict("a,b\n1,2", ",", 4, 2, 16, 3).Ok);
-    Assert(!csv.ParseObjectsStrict("a,b\n1,2", "||", 64, 2, 16, 3).Ok);
-    Assert(!csv.ParseObjectsStrict("a,b\n1,\"x\"extra", ",", 64, 2, 16, 3).Ok);
-    Assert(!csv.ParseObjectsStrict("a,b\n1,2\n3,4", ",", 64, 2, 16, 2).Ok);
-    Assert(!csv.ParseObjectsStrict("a,b\n1,123456", ",", 64, 2, 4, 3).Ok);
-    var headerOnly = csv.ParseObjectsStrict("a,b", ",", 64, 2, 16, 1);
+    Assert(!Csv.ParseObjectsStrict("a,b\n1,2", ",", 4, 2, 16, 3).Ok);
+    Assert(!Csv.ParseObjectsStrict("a,b\n1,2", "||", 64, 2, 16, 3).Ok);
+    Assert(!Csv.ParseObjectsStrict("a,b\n1,\"x\"extra", ",", 64, 2, 16, 3).Ok);
+    Assert(!Csv.ParseObjectsStrict("a,b\n1,2\n3,4", ",", 64, 2, 16, 2).Ok);
+    Assert(!Csv.ParseObjectsStrict("a,b\n1,123456", ",", 64, 2, 4, 3).Ok);
+    var headerOnly = Csv.ParseObjectsStrict("a,b", ",", 64, 2, 16, 1);
     Assert(headerOnly.Ok);
     AssertEq(headerOnly.Rows.Len(), 0);
-    var empty = csv.ParseObjectsStrict("", ",", 64, 2, 16, 3);
+    var empty = Csv.ParseObjectsStrict("", ",", 64, 2, 16, 3);
     Assert(!empty.Ok);
+}
+
+@Test
+fn CanonicalEmptyQuotedAndMalformedRows() {
+    const empty = Csv.Parse("");
+    Assert(empty.Ok); AssertEq(empty.Rows.Len(), 0);
+    const single = Csv.Parse("\"\"");
+    Assert(single.Ok); AssertEq(single.Rows.Len(), 1); AssertEq(single.Rows.Get(0).Len(), 1);
+    AssertEq(single.Rows.Get(0).Get(0), "");
+    AssertEq(Csv.Stringify(single.Rows), "\"\"");
+    AssertEq(Csv.Parse("a\"b").Error, "unexpected_quote");
+    AssertEq(Csv.Parse("\"a\"b").Error, "after_quote");
+    AssertEq(Csv.ParseWith("a||b", "||").Error, "invalid_delimiter");
+    AssertEq(Csv.ParseWith("a", "\n").Error, "invalid_delimiter");
+    AssertEq(Csv.ParseObjects("x,x\n1,2").Len(), 0);
+}
+
+@Test
+fn BoundedRoundTripUnicodeAndWriterRefusals() {
+    const rows = Csv.Parse("\"茶\",\"a\n b\",\"\\\"\"\"");
+    Assert(rows.Ok);
+    const output = Csv.StringifyChecked(rows.Rows, ",", 64);
+    Assert(output.Ok);
+    const again = Csv.Parse(output.Text);
+    Assert(again.Ok); AssertEq(again.Rows.Get(0).Get(0), "茶"); AssertEq(again.Rows.Get(0).Get(1), "a\n b");
+    AssertEq(Csv.StringifyChecked(rows.Rows, ",", 2).Error, "output_too_large");
+    AssertEq(Csv.StringifyChecked(rows.Rows, "\" ", 64).Error, "invalid_delimiter");
+    const emptyRow: List<List<string>> = List.New(); emptyRow.Push(List.New());
+    AssertEq(Csv.StringifyChecked(emptyRow, ",", 20).Error, "invalid_row_width");
+    AssertEq(Csv.ParseLimited("茶", ",", 2, 1, 4, 1).Error, "input_too_large");
+    AssertEq(Csv.ParseLimited("a,b", ",", 10, 1, 4, 1).Error, "too_many_columns");
+    AssertEq(Csv.ParseLimited("a\nb", ",", 10, 1, 4, 1).Error, "too_many_records");
 }

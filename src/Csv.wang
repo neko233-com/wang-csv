@@ -1,5 +1,5 @@
 // wang-csv — RFC 4180 CSV/TSV parse/stringify with quoted fields, CRLF and BOM handling.
-import csvstream;
+import CsvStream;
 
 
 fn LF() -> string { return Crypto.HexDecodeBytes("0a").AsString(); }
@@ -21,93 +21,80 @@ fn FieldWith(text: string, delim: string) -> string {
     return q + doubled + q;
 }
 
-pub fn StringifyWith(rows: List<List<string>>, delim: string) -> string {
-    var out: string = "";
-    var r: int64 = 0;
+pub class Stringified {
+    Ok: bool;
+    Text: string;
+    Error: string;
+}
+
+fn ValidDelimiter(delim: string) -> bool {
+    return delim.Len() == 1 && delim != Quote() && delim != CR() && delim != LF() && delim != "\u{feff}";
+}
+
+fn WriteFailure(error: string) -> Stringified {
+    return new Stringified { Ok: false, Text: "", Error: error };
+}
+
+pub fn StringifyChecked(rows: List<List<string>>, delim: string, maximumBytes: int32) -> Stringified {
+    if (!ValidDelimiter(delim)) { return WriteFailure("invalid_delimiter"); }
+    if (maximumBytes < 0 || maximumBytes > 1048576 || rows.Len() > 8192) { return WriteFailure("invalid_limits"); }
+    const parts: List<string> = List.New();
+    var remaining: int32 = maximumBytes;
+    const delimiterBytes: int32 = delim.AsBytes().Len();
+    var r: int32 = 0;
     while (r < rows.Len()) {
-        const row: List<string> = rows.Get(r as int32);
-        var c: int64 = 0;
+        const row = rows.Get(r);
+        if (row.Len() == 0 || row.Len() > 256) { return WriteFailure("invalid_row_width"); }
+        var c: int32 = 0;
         while (c < row.Len()) {
-            if (c > 0) { out += delim; }
-            out += FieldWith(row.Get(c as int32), delim);
+            if (c > 0) {
+                if (remaining < delimiterBytes) { return WriteFailure("output_too_large"); }
+                parts.Push(delim); remaining -= delimiterBytes;
+            }
+            const raw = row.Get(c);
+            if (raw.Len() > remaining || raw.AsBytes().Len() > remaining) { return WriteFailure("output_too_large"); }
+            var encoded = FieldWith(raw, delim);
+            if (row.Len() == 1 && raw == "") { encoded = Quote() + Quote(); }
+            const size: int32 = encoded.AsBytes().Len();
+            if (size > remaining) { return WriteFailure("output_too_large"); }
+            remaining -= size; parts.Push(encoded);
             c += 1;
         }
-        if (r + 1 < rows.Len()) { out += CR() + LF(); }
+        if (r + 1 < rows.Len()) {
+            if (remaining < 2) { return WriteFailure("output_too_large"); }
+            parts.Push(CR() + LF()); remaining -= 2;
+        }
         r += 1;
     }
-    return out;
+    return new Stringified { Ok: true, Text: parts.Join(""), Error: "" };
 }
 
-pub fn Stringify(rows: List<List<string>>) -> string {
-    return StringifyWith(rows, ",");
-}
+pub fn StringifyWith(rows: List<List<string>>, delim: string) -> string { return StringifyChecked(rows, delim, 1048576).Text; }
+pub fn Stringify(rows: List<List<string>>) -> string { return StringifyWith(rows, ","); }
 
-pub fn ParseWith(text: string, delim: string) -> Table {
-    if (delim == "") {
-        return new Table { Ok: false, Rows: List.New(), Error: "empty_delimiter" };
-    }
-    var s: string = text;
-    if (s.StartsWith(Crypto.HexDecodeBytes("efbbbf").AsString())) {
-        s = s.Substr(1, s.Len() - 1);
-    }
-    const q: string = Quote();
+fn ParseFailure(error: string) -> Table { return new Table { Ok: false, Rows: List.New(), Error: error }; }
+
+pub fn ParseLimited(text: string, delim: string, maximumInputBytes: int32, maximumColumns: int32, maximumRecordCharacters: int32, maximumRecords: int32) -> Table {
+    if (delim == "") { return ParseFailure("empty_delimiter"); }
+    if (!ValidDelimiter(delim)) { return ParseFailure("invalid_delimiter"); }
+    if (maximumInputBytes < 1 || maximumInputBytes > 1048576 || maximumColumns < 1 || maximumColumns > 256 ||
+        maximumRecordCharacters < 1 || maximumRecordCharacters > 1048576 || maximumRecords < 1 || maximumRecords > 8192) { return ParseFailure("invalid_limits"); }
+    if (text.Len() > maximumInputBytes || text.AsBytes().Len() > maximumInputBytes) { return ParseFailure("input_too_large"); }
+    const parsed = CsvStream.parse(text, delim, maximumColumns, maximumRecordCharacters, maximumRecords);
+    if (!parsed.ok) { return ParseFailure(parsed.code); }
     const rows: List<List<string>> = List.New();
-    var row: List<string> = List.New();
-    var field: string = "";
-    var in_quotes: bool = false;
-    var i: int64 = 0;
-    if (s == "") {
-        return new Table { Ok: true, Rows: rows, Error: "" };
-    }
-    while (i < s.Len()) {
-        const c: string = s.Substr(i as int32, 1);
-        if (in_quotes) {
-            if (c == q) {
-                if (i + 1 < s.Len() && s.Substr((i + 1) as int32, 1) == q) {
-                    field += q;
-                    i += 2;
-                    continue;
-                }
-                in_quotes = false;
-                i += 1;
-                continue;
-            }
-            field += c;
-            i += 1;
-            continue;
-        }
-        if (c == q && field == "") {
-            in_quotes = true;
-            i += 1;
-            continue;
-        }
-        if (c == delim) {
-            row.Push(field);
-            field = "";
-            i += 1;
-            continue;
-        }
-        if (c == CR() || c == LF()) {
-            if (c == CR() && i + 1 < s.Len() && s.Substr((i + 1) as int32, 1) == LF()) { i += 1; }
-            row.Push(field);
-            rows.Push(row);
-            row = List.New();
-            field = "";
-            i += 1;
-            continue;
-        }
-        field += c;
-        i += 1;
-    }
-    if (in_quotes) {
-        return new Table { Ok: false, Rows: List.New(), Error: "unterminated_quote" };
-    }
-    if (field != "" || row.Len() > 0) {
-        row.Push(field);
-        rows.Push(row);
+    var r: int32 = 0;
+    while (r < parsed.rows.Len()) {
+        const source = parsed.rows.Get(r).fields;
+        const row: List<string> = List.New();
+        var c: int32 = 0;
+        while (c < source.Len()) { row.Push(source.Get(c)); c += 1; }
+        rows.Push(row); r += 1;
     }
     return new Table { Ok: true, Rows: rows, Error: "" };
 }
+
+pub fn ParseWith(text: string, delim: string) -> Table { return ParseLimited(text, delim, 1048576, 256, 1048576, 8192); }
 
 pub fn Parse(text: string) -> Table {
     return ParseWith(text, ",");
@@ -128,6 +115,13 @@ pub fn ParseObjectsWith(text: string, delim: string) -> List<Map<string, string>
     const out: List<Map<string, string>> = List.New();
     if (!table.Ok || table.Rows.Len() == 0) { return out; }
     const headers: List<string> = table.Rows.Get(0);
+    const seen: Map<string, bool> = Map.New();
+    var h: int32 = 0;
+    while (h < headers.Len()) {
+        const name = headers.Get(h);
+        if (name == "" || seen.Has(name)) { return out; }
+        seen.Set(name, true); h += 1;
+    }
     var r: int64 = 1;
     while (r < table.Rows.Len()) {
         const row: List<string> = table.Rows.Get(r as int32);
@@ -190,8 +184,8 @@ fn StrictFailure(error: string, record: int64, column: int64) -> StrictObjectTab
 pub fn ParseObjectsStrict(text: string, delimiter: string, maximumInputBytes: int32, maximumColumns: int32, maximumRecordCharacters: int32, maximumRecords: int32) -> StrictObjectTable {
     if (maximumInputBytes < 1 || maximumInputBytes > 1048576 || maximumColumns < 1 || maximumColumns > 256 || maximumRecordCharacters < 1 || maximumRecordCharacters > 1048576 || maximumRecords < 1 || maximumRecords > 8192) { return StrictFailure("invalid_limits", 0, 0); }
     if (delimiter.Len() != 1 || delimiter == "\"" || delimiter == "\r" || delimiter == "\n" || delimiter == "\u{feff}") { return StrictFailure("invalid_delimiter", 0, 0); }
-    if (text.AsBytes().Len() > maximumInputBytes) { return StrictFailure("input_too_large", 0, 0); }
-    var parsed = csvstream.parse(text, delimiter, maximumColumns, maximumRecordCharacters, maximumRecords);
+    if (text.Len() > maximumInputBytes || text.AsBytes().Len() > maximumInputBytes) { return StrictFailure("input_too_large", 0, 0); }
+    var parsed = CsvStream.parse(text, delimiter, maximumColumns, maximumRecordCharacters, maximumRecords);
     if (!parsed.ok) { return StrictFailure(parsed.code, parsed.record, parsed.column); }
     if (parsed.rows.Len() == 0) { return StrictFailure("missing_header", 1, 0); }
     var headers: List<string> = List.New();

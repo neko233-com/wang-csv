@@ -1,0 +1,8 @@
+import "../src/Csv.wang" as Csv;
+
+fn main() {
+    const t = Csv.Parse("a,\"b,c\"" + "\n" + "1,2");
+    Io.Println(t.Rows.Len());
+    Io.Println(t.Rows.Get(0).Get(1));
+    Io.Println(Csv.Stringify(t.Rows));
+}
