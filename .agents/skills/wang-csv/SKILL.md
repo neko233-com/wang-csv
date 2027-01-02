@@ -41,3 +41,36 @@ Verified additive source revision `b2abc24e0b1ac7d42a64056ade0905f9312fea48` (`s
 - If the checked compiler or dependency rejects older syntax, migrate intentionally with tests; never disable ownership to hide a diagnostic. Do not claim TLS, live service, platform or production acceptance beyond actual evidence.
 
 Version 0.2: ParseLimited/ParseWith delegate CsvStream, defaults max1MiB UTF-8/256 columns/1MiB Unicode scalar record/8192 records, reject malformed quote and preserve lone quoted empty. StringifyChecked returns typed errors with max1MiB output, rejects zero-width row, no partial output. Legacy Stringify empty ambiguous. Convenience objects reject empty/duplicate headers, strict objects reject width mismatch. Current exact source SHA256 4a6aaa327849af9834424ecb0224fbe7ffb76fcaa3e4fdd1519898e8ffadd294; actual strict19f26890 root/test/smoke and 12/12 primary VM + smoke, earlier source revision historical.
+
+### Opt-in strict comma/tab detection
+
+`Csv.DetectDelimiterStrict(text, maximumInputBytes, maximumColumns,
+maximumRecordCharacters, maximumRecords)` returns detached scalar
+`StrictDelimiterDetection { Ok, Delimiter, Error, CommaStatus, TabStatus }`.
+Use explicit delimiter for untrusted import. This opt-in helper runs two
+bounded existing strict object parses, comma and tab, under identical limits.
+Exactly one must qualify with >=2 columns; both qualified refuse
+`ambiguous_delimiter`; neither resolved qualifier refuses
+`no_delimiter_match`; any known or unknown parser budget/unresolved error
+refuses `candidate_unresolved` even if the other candidate qualifies.
+Global preflight bounds/input failure precedes parsing. Candidate statuses
+record `qualified`, `single_column`, or exact existing parser/schema errors;
+refusal always has empty delimiter and no rows. This is not proof of intended
+dialect, arbitrary delimiter inference, streaming, general format detection,
+or authority for authentication/security. Legacy detector and ParseAuto remain
+unchanged. For focused validation use only the new
+`tests/StrictDelimiterDetection.test.wang` exact named cases with stock
+CWANG=0. Current draft has no actual receipt yet.
+
+### Actual focused qualification (2027-01-02)
+
+Exact additive source SHA-256
+`71b4d98c0547294ab930facb49d36bd1cf820d78039633b426ec13a70604a2a8`,
+official stock Wang 1.1.0 managed Linux x64 `CWANG=0`: strict ownership
+2/2, selected Source 3/3 and Native 3/3 in
+`tests/StrictDelimiterDetection.test.wang`. Exact named cases:
+`StrictDelimiterDetectionQuotedSeparators`,
+`StrictDelimiterDetectionRefusesAmbiguityAndInvalidShape`,
+`StrictDelimiterDetectionRefusesBudgetFallback`. Direct isolated closure
+only; no old-test rerun, installed module, toolchain-sidecar declaration, WBC,
+other platform, real configuration, full-parser or intended-dialect proof.

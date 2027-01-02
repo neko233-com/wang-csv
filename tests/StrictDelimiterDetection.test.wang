@@ -1,0 +1,61 @@
+import "../src/Csv.wang" as Csv;
+
+@Test
+fn StrictDelimiterDetectionQuotedSeparators(){
+    const bom=Crypto.HexDecodeBytes("efbbbf").AsString();
+    const tsv=bom+"\"key,alias\"\tvalue\r\n\"0007,alt\"\t\"line1\nline2\"\r\n";
+    // Legacy first physical line heuristic remains unchanged.
+    AssertEq(Csv.DetectDelimiter(tsv),",");
+    const chosen=Csv.DetectDelimiterStrict(tsv,128,4,64,4);
+    Assert(chosen.Ok);AssertEq(chosen.Delimiter,"\t");AssertEq(chosen.Error,"");
+    AssertEq(chosen.TabStatus,"qualified");Assert(chosen.CommaStatus!="qualified");
+    const table=Csv.ParseObjectsStrict(tsv,chosen.Delimiter,128,4,64,4);
+    Assert(table.Ok);AssertEq(table.Headers.Get(0),"key,alias");AssertEq(table.Rows.Len(),1);
+    AssertEq(table.Rows.Get(0).Get("key,alias"),"0007,alt");
+    AssertEq(table.Rows.Get(0).Get("value"),"line1\nline2");
+
+    const csv="\"key\talias\",value\n\"0007\talt\",x";
+    const alternate=Csv.DetectDelimiterStrict(csv,128,4,64,4);
+    Assert(alternate.Ok);AssertEq(alternate.Delimiter,",");
+    AssertEq(alternate.CommaStatus,"qualified");Assert(alternate.TabStatus!="qualified");
+    const plain=Csv.DetectDelimiterStrict("a,b\n1,2",16,2,16,2);
+    Assert(plain.Ok);AssertEq(plain.Delimiter,",");AssertEq(plain.TabStatus,"single_column");
+}
+
+@Test
+fn StrictDelimiterDetectionRefusesAmbiguityAndInvalidShape(){
+    const mixed=Csv.DetectDelimiterStrict("a,b\tc\n1,2\t3",64,4,64,4);
+    Assert(!mixed.Ok);AssertEq(mixed.Delimiter,"");AssertEq(mixed.Error,"ambiguous_delimiter");
+    AssertEq(mixed.CommaStatus,"qualified");AssertEq(mixed.TabStatus,"qualified");
+    const single=Csv.DetectDelimiterStrict("name\nvalue",64,4,64,4);
+    Assert(!single.Ok);AssertEq(single.Delimiter,"");AssertEq(single.Error,"no_delimiter_match");
+    AssertEq(single.CommaStatus,"single_column");AssertEq(single.TabStatus,"single_column");
+    const duplicates=Csv.DetectDelimiterStrict("id,id\n1,2",64,4,64,4);
+    Assert(!duplicates.Ok);AssertEq(duplicates.Error,"no_delimiter_match");
+    AssertEq(duplicates.CommaStatus,"duplicate_header");
+    const ragged=Csv.DetectDelimiterStrict("id,note\n1",64,4,64,4);
+    Assert(!ragged.Ok);AssertEq(ragged.Delimiter,"");AssertEq(ragged.Error,"no_delimiter_match");
+    AssertEq(ragged.CommaStatus,"row_width_mismatch");
+    const malformed=Csv.DetectDelimiterStrict("id,\"oops",64,4,64,4);
+    Assert(!malformed.Ok);AssertEq(malformed.Delimiter,"");
+    AssertEq(malformed.CommaStatus,"unterminated_quote");
+    const empty=Csv.DetectDelimiterStrict("",64,4,64,4);
+    Assert(!empty.Ok);AssertEq(empty.Error,"no_delimiter_match");
+    AssertEq(empty.CommaStatus,"missing_header");AssertEq(empty.TabStatus,"missing_header");
+}
+
+@Test
+fn StrictDelimiterDetectionRefusesBudgetFallback(){
+    const competing=Csv.DetectDelimiterStrict("a,b\tc\td\n1,2\t3\t4",64,2,64,4);
+    Assert(!competing.Ok);AssertEq(competing.Delimiter,"");AssertEq(competing.Error,"candidate_unresolved");
+    AssertEq(competing.CommaStatus,"qualified");AssertEq(competing.TabStatus,"too_many_columns");
+    const utf8=Csv.DetectDelimiterStrict("茶",2,2,16,2);
+    Assert(!utf8.Ok);AssertEq(utf8.Error,"input_too_large");
+    AssertEq(utf8.CommaStatus,"");AssertEq(utf8.TabStatus,"");
+    const invalid=Csv.DetectDelimiterStrict("a,b",64,0,16,2);
+    Assert(!invalid.Ok);AssertEq(invalid.Error,"invalid_limits");
+    AssertEq(invalid.Delimiter,"");
+    const records=Csv.DetectDelimiterStrict("a,b\n1,2",64,4,16,1);
+    Assert(!records.Ok);AssertEq(records.Error,"candidate_unresolved");
+    AssertEq(records.CommaStatus,"too_many_records");AssertEq(records.TabStatus,"too_many_records");
+}

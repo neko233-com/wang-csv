@@ -376,3 +376,72 @@ pub fn ProjectStrictBatch(batch: CsvStream.Batch, headers: List<string>, columns
         ProjectedBytes: maximumProjectedBytes - remainingBytes,
         NextRecord: firstRecord + (batch.rows.Len() as int64), Error: "", Record: 0, Column: 0 };
 }
+
+// Strict auto-detection is opt-in. The legacy first-line heuristic is unchanged.
+// Candidate results are detached scalar statuses, not parsed tables or authority
+// about the author's intended dialect.
+pub class StrictDelimiterDetection {
+    Ok: bool;
+    Delimiter: string;
+    Error: string;
+    CommaStatus: string;
+    TabStatus: string;
+}
+
+fn DelimiterDetectionFailure(error: string, commaStatus: string, tabStatus: string) -> StrictDelimiterDetection {
+    return new StrictDelimiterDetection { Ok: false, Delimiter: "", Error: error,
+        CommaStatus: commaStatus, TabStatus: tabStatus };
+}
+
+// Reuse the exact strict object import contract. A single column cannot
+// distinguish comma from tab from an ordinary unseparated value.
+fn StrictDelimiterCandidate(text: string, delimiter: string, maximumInputBytes: int32,
+    maximumColumns: int32, maximumRecordCharacters: int32, maximumRecords: int32) -> string {
+    const parsed = ParseObjectsStrict(text, delimiter, maximumInputBytes, maximumColumns,
+        maximumRecordCharacters, maximumRecords);
+    if (!parsed.Ok) { return parsed.Error; }
+    if (parsed.Headers.Len() < 2) { return "single_column"; }
+    return "qualified";
+}
+
+// A known structural refusal can eliminate a dialect. Unknown errors,
+// including any parser budget refusal, cannot safely eliminate a candidate.
+fn DelimiterCandidateResolved(status: string) -> bool {
+    return status == "qualified" || status == "single_column" ||
+        status == "unexpected_quote" || status == "after_quote" ||
+        status == "unterminated_quote" || status == "missing_header" ||
+        status == "empty_header" || status == "duplicate_header" ||
+        status == "row_width_mismatch";
+}
+
+pub fn DetectDelimiterStrict(text: string, maximumInputBytes: int32, maximumColumns: int32,
+    maximumRecordCharacters: int32, maximumRecords: int32) -> StrictDelimiterDetection {
+    if (maximumInputBytes < 1 || maximumInputBytes > 1048576 ||
+        maximumColumns < 1 || maximumColumns > 256 ||
+        maximumRecordCharacters < 1 || maximumRecordCharacters > 1048576 ||
+        maximumRecords < 1 || maximumRecords > 8192) {
+        return DelimiterDetectionFailure("invalid_limits", "", "");
+    }
+    if (text.Len() > maximumInputBytes || text.AsBytes().Len() > maximumInputBytes) {
+        return DelimiterDetectionFailure("input_too_large", "", "");
+    }
+    const commaStatus = StrictDelimiterCandidate(text, ",", maximumInputBytes, maximumColumns,
+        maximumRecordCharacters, maximumRecords);
+    const tabStatus = StrictDelimiterCandidate(text, "\t", maximumInputBytes, maximumColumns,
+        maximumRecordCharacters, maximumRecords);
+    if (!DelimiterCandidateResolved(commaStatus) || !DelimiterCandidateResolved(tabStatus)) {
+        return DelimiterDetectionFailure("candidate_unresolved", commaStatus, tabStatus);
+    }
+    if (commaStatus == "qualified" && tabStatus == "qualified") {
+        return DelimiterDetectionFailure("ambiguous_delimiter", commaStatus, tabStatus);
+    }
+    if (commaStatus == "qualified") {
+        return new StrictDelimiterDetection { Ok: true, Delimiter: ",", Error: "",
+            CommaStatus: commaStatus, TabStatus: tabStatus };
+    }
+    if (tabStatus == "qualified") {
+        return new StrictDelimiterDetection { Ok: true, Delimiter: "\t", Error: "",
+            CommaStatus: commaStatus, TabStatus: tabStatus };
+    }
+    return DelimiterDetectionFailure("no_delimiter_match", commaStatus, tabStatus);
+}
