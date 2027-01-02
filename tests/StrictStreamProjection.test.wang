@@ -1,0 +1,65 @@
+import "../src/Csv.wang" as Csv;
+import CsvStream;
+
+@Test
+fn StrictStreamingPageProjection() {
+    const columns: List<string> = List.New();
+    columns.Push("detail"); columns.Push("id");
+    const initial: List<string> = List.New();
+    const reader = CsvStream.reader(",", 3, 64, 3);
+    const pending = reader.feed_limited("\u{feff}id,event,de", 64);
+    const p0 = Csv.ProjectStrictBatch(pending, initial, columns, 1, false, 2, 17);
+    Assert(p0.Ok); AssertEq(p0.Rows.Len(), 0); AssertEq(p0.Headers.Len(), 0); AssertEq(p0.NextRecord, 1);
+    const header = reader.feed_limited("tail\r", 64);
+    const p1 = Csv.ProjectStrictBatch(header, p0.Headers, columns, p0.NextRecord, false, 2, 17);
+    Assert(p1.Ok); AssertEq(p1.Headers.Len(), 3); AssertEq(p1.Headers.Get(2), "detail");
+    AssertEq(p1.Rows.Len(), 0); AssertEq(p1.NextRecord, 2); AssertEq(p1.ProjectedBytes, 0);
+    const partial = reader.feed_limited("\n0007,hit,\"line\r\n", 64);
+    const p2 = Csv.ProjectStrictBatch(partial, p1.Headers, columns, p1.NextRecord, false, 2, 17);
+    Assert(p2.Ok); AssertEq(p2.Rows.Len(), 0); AssertEq(p2.NextRecord, 2);
+    const complete = reader.feed_limited("tea\"\"杯\"\r\n0008,win,茶", 64);
+    const short = Csv.ProjectStrictBatch(complete, p2.Headers, columns, p2.NextRecord, false, 2, 16);
+    Assert(!short.Ok); AssertEq(short.Error, "projected_byte_limit"); AssertEq(short.Record, 2);
+    AssertEq(short.Column, 1); AssertEq(short.Rows.Len(), 0); AssertEq(short.Headers.Len(), 0);
+    AssertEq(short.ProjectedBytes, 0); AssertEq(short.NextRecord, 0);
+    const p3 = Csv.ProjectStrictBatch(complete, p2.Headers, columns, p2.NextRecord, false, 2, 17);
+    Assert(p3.Ok); AssertEq(p3.Rows.Len(), 1); AssertEq(p3.ProjectedBytes, 17); AssertEq(p3.NextRecord, 3);
+    AssertEq(p3.Rows.Get(0).Get(0), "line\r\ntea\"杯"); AssertEq(p3.Rows.Get(0).Get(1), "0007");
+    const p4 = Csv.ProjectStrictBatch(reader.finish(), p3.Headers, columns, p3.NextRecord, true, 2, 7);
+    Assert(p4.Ok); AssertEq(p4.Rows.Len(), 1); AssertEq(p4.ProjectedBytes, 7); AssertEq(p4.NextRecord, 4);
+    AssertEq(p4.Rows.Get(0).Get(0), "茶"); AssertEq(p4.Rows.Get(0).Get(1), "0008");
+    AssertEq(p3.Rows.Get(0).Get(1), "0007"); AssertEq(p1.Headers.Get(2), "detail");
+
+    const ragged = CsvStream.reader(",", 3, 64, 3);
+    const badRows = ragged.feed_limited("id,event,detail\n1,hit,x\n2,win\n", 64);
+    const bad = Csv.ProjectStrictBatch(badRows, initial, columns, 1, false, 3, 32);
+    Assert(!bad.Ok); AssertEq(bad.Error, "row_width_mismatch"); AssertEq(bad.Record, 3);
+    AssertEq(bad.Rows.Len(), 0); AssertEq(bad.Headers.Len(), 0);
+    const malformed = CsvStream.reader(",", 3, 64, 3);
+    const badBatch = malformed.feed_limited("id,event,detail\n1,hit,x\n2,\"bad\"suffix\n", 64);
+    Assert(!badBatch.ok); AssertEq(badBatch.rows.Len(), 2);
+    const rejected = Csv.ProjectStrictBatch(badBatch, initial, columns, 1, false, 3, 32);
+    Assert(!rejected.Ok); AssertEq(rejected.Error, "after_quote"); AssertEq(rejected.Record, 3);
+    AssertEq(rejected.Column, 2); AssertEq(rejected.Rows.Len(), 0);
+    const empty = CsvStream.reader(",", 3, 64, 3);
+    const noHeader = Csv.ProjectStrictBatch(empty.finish(), initial, columns, 1, true, 1, 0);
+    Assert(!noHeader.Ok); AssertEq(noHeader.Error, "missing_header"); AssertEq(noHeader.Record, 1);
+
+    const dup = CsvStream.reader(",", 3, 64, 3);
+    const dupHeader = dup.feed_limited("id,id,detail\n", 64);
+    const duplicate = Csv.ProjectStrictBatch(dupHeader, initial, columns, 1, false, 1, 0);
+    Assert(!duplicate.Ok); AssertEq(duplicate.Error, "duplicate_header"); AssertEq(duplicate.Record, 1); AssertEq(duplicate.Column, 2);
+    const unknown: List<string> = List.New(); unknown.Push("not_present");
+    const missing = Csv.ProjectStrictBatch(header, initial, unknown, 1, false, 1, 0);
+    Assert(!missing.Ok); AssertEq(missing.Error, "unknown_projection_column");
+    const invalidPosition = Csv.ProjectStrictBatch(header, p1.Headers, columns, 1, false, 1, 0);
+    Assert(!invalidPosition.Ok); AssertEq(invalidPosition.Error, "invalid_page_position");
+    const rowLimit = Csv.ProjectStrictBatch(badRows, initial, columns, 1, false, 2, 32);
+    Assert(!rowLimit.Ok); AssertEq(rowLimit.Error, "page_record_limit");
+    // Virtual cursor boundary: no large stream or allocation.
+    const exhausted: int64 = 2147483648;
+    const finalEmpty = Csv.ProjectStrictBatch(empty.finish(), p1.Headers, columns, exhausted, true, 1, 0);
+    Assert(finalEmpty.Ok); AssertEq(finalEmpty.NextRecord, exhausted);
+    const pastEnd = Csv.ProjectStrictBatch(header, p1.Headers, columns, exhausted, false, 1, 0);
+    Assert(!pastEnd.Ok); AssertEq(pastEnd.Error, "invalid_page_position");
+}

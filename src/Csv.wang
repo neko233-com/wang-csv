@@ -256,3 +256,123 @@ pub fn ProjectStrict(table: StrictObjectTable, columns: List<string>) -> Table {
     }
     return new Table { Ok: true, Rows: rows, Error: "" };
 }
+
+// Caller-driven streaming page projection. Each accepted page owns its output
+// lists; the caller must retain the verified header and next logical record,
+// use one decoder, and commit the import only after a successful final page.
+pub class StrictStreamPage {
+    Ok: bool;
+    Headers: List<string>;
+    Rows: List<List<string>>;
+    ProjectedBytes: int32;
+    NextRecord: int64;
+    Error: string;
+    Record: int64;
+    Column: int64;
+}
+
+fn StreamPageFailure(error: string, record: int64, column: int64) -> StrictStreamPage {
+    return new StrictStreamPage { Ok: false, Headers: List.New(), Rows: List.New(),
+        ProjectedBytes: 0, NextRecord: 0, Error: error, Record: record, Column: column };
+}
+
+// Input Batch comes from CsvStream.reader.feed_limited or finish; it may
+// contain completed records even when !ok, so never project a failed Batch.
+// firstRecord is 1 for a new stream, otherwise the previous page's NextRecord.
+// endOfInput is true only with the decoder's actual final finish Batch.
+// Limits count received logical records (including a header, if present) and
+// selected field UTF-8 payload bytes, not encoded CSV bytes or allocator usage.
+pub fn ProjectStrictBatch(batch: CsvStream.Batch, headers: List<string>, columns: List<string>,
+    firstRecord: int64, endOfInput: bool, maximumPageRecords: int32,
+    maximumProjectedBytes: int32) -> StrictStreamPage {
+    if (!batch.ok) { return StreamPageFailure(batch.code, batch.record, batch.column); }
+    if (maximumPageRecords < 1 || maximumPageRecords > 8192 ||
+        maximumProjectedBytes < 0 || maximumProjectedBytes > 1048576) {
+        return StreamPageFailure("invalid_limits", 0, 0);
+    }
+    if (batch.rows.Len() > maximumPageRecords) { return StreamPageFailure("page_record_limit", 0, 0); }
+    // CsvStream.reader accepts int32 max_records. One past the last possible
+    // record is a legal empty terminal cursor; it cannot admit another row.
+    if (firstRecord < 1 || firstRecord > 2147483648 ||
+        (batch.rows.Len() as int64) > 2147483648 - firstRecord ||
+        (firstRecord == 1 && headers.Len() != 0) ||
+        (firstRecord > 1 && headers.Len() == 0)) {
+        return StreamPageFailure("invalid_page_position", 0, 0);
+    }
+    if (columns.Len() < 1 || columns.Len() > 256) { return StreamPageFailure("invalid_projection_size", 0, 0); }
+    const selectedNames: Map<string, bool> = Map.New();
+    var remainingNameBytes: int32 = 1048576;
+    var i: int32 = 0;
+    while (i < columns.Len()) {
+        const name = columns.Get(i);
+        if (name == "") { return StreamPageFailure("empty_projection_column", 0, i + 1); }
+        if (name.Len() > remainingNameBytes) { return StreamPageFailure("projection_name_limit", 0, i + 1); }
+        const size = name.AsBytes().Len();
+        if (size > remainingNameBytes) { return StreamPageFailure("projection_name_limit", 0, i + 1); }
+        remainingNameBytes -= size;
+        if (selectedNames.Has(name)) { return StreamPageFailure("duplicate_projection_column", 0, i + 1); }
+        selectedNames.Set(name, true);
+        i += 1;
+    }
+    if (firstRecord == 1 && batch.rows.Len() == 0) {
+        if (endOfInput) { return StreamPageFailure("missing_header", 1, 0); }
+        return new StrictStreamPage { Ok: true, Headers: List.New(), Rows: List.New(),
+            ProjectedBytes: 0, NextRecord: 1, Error: "", Record: 0, Column: 0 };
+    }
+    var actualHeaders = headers;
+    var rowIndex: int32 = 0;
+    if (firstRecord == 1) { actualHeaders = batch.rows.Get(0).fields; rowIndex = 1; }
+    if (actualHeaders.Len() < 1 || actualHeaders.Len() > 256) { return StreamPageFailure("invalid_header_width", 1, 0); }
+    const known: Map<string, int32> = Map.New();
+    const copyHeaders: List<string> = List.New();
+    remainingNameBytes = 1048576;
+    i = 0;
+    while (i < actualHeaders.Len()) {
+        const name = actualHeaders.Get(i);
+        if (name == "") { return StreamPageFailure("empty_header", 1, i + 1); }
+        if (name.Len() > remainingNameBytes) { return StreamPageFailure("header_byte_limit", 1, i + 1); }
+        const size = name.AsBytes().Len();
+        if (size > remainingNameBytes) { return StreamPageFailure("header_byte_limit", 1, i + 1); }
+        remainingNameBytes -= size;
+        if (known.Has(name)) { return StreamPageFailure("duplicate_header", 1, i + 1); }
+        known.Set(name, i);
+        copyHeaders.Push(name);
+        i += 1;
+    }
+    const indexes: List<int32> = List.New();
+    i = 0;
+    while (i < columns.Len()) {
+        const name = columns.Get(i);
+        if (!known.Has(name)) { return StreamPageFailure("unknown_projection_column", 0, i + 1); }
+        indexes.Push(known.Get(name));
+        i += 1;
+    }
+    const rows: List<List<string>> = List.New();
+    var remainingBytes: int32 = maximumProjectedBytes;
+    while (rowIndex < batch.rows.Len()) {
+        const logicalRecord = firstRecord + (rowIndex as int64);
+        const fields = batch.rows.Get(rowIndex).fields;
+        if (fields.Len() != actualHeaders.Len()) { return StreamPageFailure("row_width_mismatch", logicalRecord, 0); }
+        const row: List<string> = List.New();
+        i = 0;
+        while (i < indexes.Len()) {
+            const sourceColumn = indexes.Get(i);
+            const field = fields.Get(sourceColumn);
+            if (field.Len() > remainingBytes) {
+                return StreamPageFailure("projected_byte_limit", logicalRecord, sourceColumn + 1);
+            }
+            const size = field.AsBytes().Len();
+            if (size > remainingBytes) {
+                return StreamPageFailure("projected_byte_limit", logicalRecord, sourceColumn + 1);
+            }
+            remainingBytes -= size;
+            row.Push(field);
+            i += 1;
+        }
+        rows.Push(row);
+        rowIndex += 1;
+    }
+    return new StrictStreamPage { Ok: true, Headers: copyHeaders, Rows: rows,
+        ProjectedBytes: maximumProjectedBytes - remainingBytes,
+        NextRecord: firstRecord + (batch.rows.Len() as int64), Error: "", Record: 0, Column: 0 };
+}
